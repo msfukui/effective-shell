@@ -15,8 +15,34 @@ use std::{
 };
 use vt100::Parser;
 
+#[derive(Default)]
+struct ProtectedRows(u16);
+
+impl vt100::Callbacks for ProtectedRows {
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
+        if !alternate {
+            self.0 = self.0.saturating_sub(1);
+        }
+    }
+}
+
+fn take_position(input: &mut Vec<u8>, size: (u16, u16)) -> Option<(u16, u16)> {
+    let start = input.windows(2).rposition(|w| w == b"\x1b[")?;
+    let end = start + 2 + input[start + 2..].iter().position(|&b| b == b'R')?;
+    let (row, col) = std::str::from_utf8(&input[start + 2..end])
+        .ok()?
+        .split_once(';')?;
+    let row = row.parse::<u16>().ok()?;
+    let col = col.parse::<u16>().ok()?;
+    if !(1..=size.0).contains(&row) || !(1..=size.1).contains(&col) {
+        return None;
+    }
+    input.drain(start..=end);
+    Some((row, col))
+}
+
 struct Session {
-    parser: Parser,
+    parser: Parser<ProtectedRows>,
     stream: Stream,
     marker: Vec<u8>,
     pending: Vec<u8>,
@@ -29,7 +55,12 @@ struct Session {
 impl Session {
     fn new(rows: u16, cols: u16, token: &str) -> Self {
         Self {
-            parser: Parser::new(rows.try_into().unwrap(), cols.try_into().unwrap(), 0),
+            parser: Parser::new_with_callbacks(
+                rows.try_into().unwrap(),
+                cols.try_into().unwrap(),
+                0,
+                ProtectedRows::default(),
+            ),
             stream: Stream::Ready,
             marker: format!("\x1b]777;effective;{token};").into_bytes(),
             pending: vec![],
@@ -40,6 +71,24 @@ impl Session {
         }
     }
 
+    fn start_at(&mut self, row: u16, col: u16) {
+        self.parser.process(format!("\x1b[{row};{col}H").as_bytes());
+        self.parser.callbacks_mut().0 = if col == 1 { row - 1 } else { row };
+        self.sync = false;
+    }
+
+    fn effect_size(&self) -> (u16, u16) {
+        (
+            self.size.0.saturating_sub(self.parser.callbacks().0),
+            self.size.1,
+        )
+    }
+
+    fn effect_cursor(&self) -> (u16, u16) {
+        let (row, col) = self.parser.screen().cursor_position();
+        (row.saturating_sub(self.parser.callbacks().0), col)
+    }
+
     fn forward(&mut self, b: &[u8], out: &mut impl Write) -> io::Result<()> {
         out.write_all(b)?;
         self.stream.feed(b);
@@ -48,11 +97,14 @@ impl Session {
             self.active = false;
             self.effects.reset();
         }
-        if !self.active && b.windows(4).any(|s| s == b"\x1b[2J") {
-            self.effects.cleared = true;
+        if !self.parser.screen().alternate_screen() && b.windows(4).any(|s| s == b"\x1b[2J") {
+            self.parser.callbacks_mut().0 = 0;
+            if !self.active {
+                self.effects.cleared = true;
+            }
         }
         if self.active && self.stream == Stream::Ready {
-            self.effects.moved(self.parser.screen().cursor_position());
+            self.effects.moved(self.effect_cursor());
         }
         Ok(())
     }
@@ -95,7 +147,8 @@ impl Session {
                 self.sync = false;
             }
             self.active = true;
-            self.effects.prompt(&status[..n] == b"0", self.size);
+            self.effects
+                .prompt(&status[..n] == b"0", self.effect_size());
             rest = &status[n + 1..];
         }
         Ok(())
@@ -111,6 +164,23 @@ fn run(mut command: Command, token: &str, matrix: bool) -> io::Result<i32> {
     let mut undo = String::new();
     let mut buffer = [0; 32768];
     let mut input = Vec::new();
+    out.write_all(b"\x1b[6n")?;
+    out.flush()?;
+    let until = Instant::now() + Duration::from_millis(250);
+    while let Some(remaining) = until.checked_duration_since(Instant::now()) {
+        if !pty::stdin_ready(remaining.as_millis() as i32)? {
+            break;
+        }
+        let n = pty::read(0, &mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        input.extend_from_slice(&buffer[..n]);
+        if let Some((row, col)) = take_position(&mut input, session.size) {
+            session.start_at(row, col);
+            break;
+        }
+    }
     let mut deadline = Instant::now();
     loop {
         let interval = if (session.active && session.effects.running()) || !undo.is_empty() {
@@ -159,8 +229,8 @@ fn run(mut command: Command, token: &str, matrix: bool) -> io::Result<i32> {
             if session.active {
                 session.active = session.effects.input(
                     &buffer[..n],
-                    session.parser.screen().cursor_position(),
-                    session.size,
+                    session.effect_cursor(),
+                    session.effect_size(),
                 );
             }
             input.extend_from_slice(&buffer[..n]);
@@ -179,8 +249,9 @@ fn run(mut command: Command, token: &str, matrix: bool) -> io::Result<i32> {
             && session.stream == Stream::Ready
             && session.pending.is_empty()
         {
-            let frame = session.effects.frame(session.size);
-            let (show, restore) = display::paint(session.parser.screen(), frame);
+            let frame = session.effects.frame(session.effect_size());
+            let (show, restore) =
+                display::paint(session.parser.screen(), frame, session.parser.callbacks().0);
             out.write_all(show.as_bytes())?;
             undo = restore;
         }
@@ -277,6 +348,37 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn position_report_preserves_typeahead() {
+        let mut input = b"ab\x1b[12;".to_vec();
+        assert_eq!(take_position(&mut input, (24, 80)), None);
+        input.extend_from_slice(b"3Rcd");
+        assert_eq!(take_position(&mut input, (24, 80)), Some((12, 3)));
+        assert_eq!(input, b"abcd");
+    }
+
+    #[test]
+    fn startup_keeps_previous_rows_until_they_scroll_away() {
+        let mut session = Session::new(4, 80, "test");
+        session.start_at(3, 1);
+        let mut output = Vec::new();
+        session
+            .output(b"\x1b]777;effective;test;0\x07$ ", &mut output)
+            .unwrap();
+        assert_eq!(output, b"$ ");
+        assert_eq!(session.parser.screen().cursor_position(), (2, 2));
+        let frame =
+            effects::Frame::from([((0, 0), (97, "*".into())), ((0, 1), (92, "LABEL".into()))]);
+        let (show, _) =
+            display::paint(session.parser.screen(), frame, session.parser.callbacks().0);
+        assert!(show.contains("\x1b[3;1H"));
+        assert!(show.contains("\x1b[4;2H"));
+        session.forward(b"\r\n\r\n", &mut output).unwrap();
+        assert_eq!(session.parser.callbacks().0, 1);
+        session.forward(b"\x1b[2J", &mut output).unwrap();
+        assert_eq!(session.parser.callbacks().0, 0);
+    }
 
     #[test]
     fn split_hooks_preserve_command_output_and_strip_the_marker() {

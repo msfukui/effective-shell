@@ -38,7 +38,7 @@ fn glyph_start(screen: &Screen, row: u16, col: u16) -> u16 {
     ))
 }
 
-pub fn paint(screen: &Screen, frame: Frame) -> (String, String) {
+pub fn paint(screen: &Screen, frame: Frame, protected_rows: u16) -> (String, String) {
     let mut show = String::new();
     let mut undo = String::new();
     let (rows, cols) = screen.size();
@@ -53,6 +53,7 @@ pub fn paint(screen: &Screen, frame: Frame) -> (String, String) {
     let mut restored = std::collections::BTreeSet::new();
     let mut labels = Vec::new();
     for ((row, col), (fg, text)) in frame {
+        let row = row.saturating_add(protected_rows);
         let width = text.chars().count() as u16;
         let Some(end) = col.checked_add(width).filter(|&end| end <= cols.get()) else {
             continue;
@@ -62,7 +63,8 @@ pub fn paint(screen: &Screen, frame: Frame) -> (String, String) {
             .flat_map(|d| [row.checked_sub(d), row.checked_add(d)])
             .flatten()
             .find(|y| {
-                *y < rows.get()
+                *y >= protected_rows
+                    && *y < rows.get()
                     && !labels.contains(y)
                     && (*y != cursor_row
                         || (col..end).all(|x| glyph_start(screen, *y, x) != cursor))
@@ -142,6 +144,7 @@ mod tests {
         let (show, undo) = paint(
             &before,
             Frame::from([((0, 1), (96, "*".into())), ((0, 4), (91, "!".into()))]),
+            0,
         );
         parser.process(show.as_bytes());
         assert_eq!(parser.screen().cell(0, 1).unwrap().contents(), "*");
@@ -161,7 +164,7 @@ mod tests {
             let frame = (0..3)
                 .flat_map(|r| (0..20).map(move |c| ((r, c), (fg, "*".into()))))
                 .collect();
-            let (show, undo) = paint(&before, frame);
+            let (show, undo) = paint(&before, frame, 0);
             parser.process(show.as_bytes());
             for r in 0..3 {
                 for c in 0..20 {
@@ -190,7 +193,7 @@ mod tests {
             let mut parser = vt100::Parser::default();
             parser.process(format!("日\x1b[1;{col}H").as_bytes());
             let frame = Frame::from([((0, 0), (97, "*".into())), ((0, 1), (22, "!".into()))]);
-            let (show, undo) = paint(parser.screen(), frame);
+            let (show, undo) = paint(parser.screen(), frame, 0);
             assert!(show.is_empty());
             assert!(undo.is_empty());
         }

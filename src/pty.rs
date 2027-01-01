@@ -75,6 +75,15 @@ pub fn wait(pid: i32) -> io::Result<i32> {
     })
 }
 
+pub fn stdin_ready(timeout: i32) -> io::Result<bool> {
+    let mut stdin = c::pollfd {
+        fd: 0,
+        events: c::POLLIN,
+        revents: 0,
+    };
+    checked(unsafe { c::poll(&mut stdin, 1, timeout) }).map(|n| n > 0)
+}
+
 pub fn poll(master: &OwnedFd, write: bool, timeout: i32) -> io::Result<(bool, bool)> {
     let mut fds = [
         c::pollfd {
