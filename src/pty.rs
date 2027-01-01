@@ -35,8 +35,8 @@ impl Terminal {
             let pid = checked(c::forkpty(
                 &mut master,
                 std::ptr::null_mut(),
-                &mut original,
-                &mut size,
+                &raw mut original,
+                &raw mut size,
             ))?;
             if pid == 0 {
                 let _ = command.exec();
