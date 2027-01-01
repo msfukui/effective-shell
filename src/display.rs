@@ -185,6 +185,18 @@ mod tests {
     }
 
     #[test]
+    fn cursor_protects_both_halves_of_a_wide_character() {
+        for col in [1, 2] {
+            let mut parser = vt100::Parser::default();
+            parser.process(format!("日\x1b[1;{col}H").as_bytes());
+            let frame = Frame::from([((0, 0), (97, "*".into())), ((0, 1), (22, "!".into()))]);
+            let (show, undo) = paint(parser.screen(), frame);
+            assert!(show.is_empty());
+            assert!(undo.is_empty());
+        }
+    }
+
+    #[test]
     fn split_sequences() {
         let mut stream = Stream::Ready;
         for pieces in [
