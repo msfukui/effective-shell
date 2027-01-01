@@ -43,7 +43,7 @@ def check_input(output, hits):
 for shell in sys.argv[1:] or ['bash', 'zsh']:
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, 80, 0, 0))
-    env = dict(EFFECTIVE_TEST_DIR=os.path.abspath(os.path.dirname(binary)), TERM='xterm-256color', HOME='/nonexistent', PATH=os.environ['PATH'],
+    env = dict(skip_global_compinit='1', EFFECTIVE_TEST_DIR=os.path.abspath(os.path.dirname(binary)), TERM='xterm-256color', HOME='/nonexistent', PATH=os.environ['PATH'],
                LANG='en_US.UTF-8' if sys.platform == 'darwin' else 'C.UTF-8', HISTFILE='/dev/null', PS1='test$ ')
     original = termios.tcgetattr(slave)
     with subprocess.Popen(command_line + [shell], stdin=slave, stdout=slave,
