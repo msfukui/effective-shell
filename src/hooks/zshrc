@@ -1,0 +1,19 @@
+if [[ ${HISTFILE-} == "$ZDOTDIR/.zsh_history" ]]; then
+    HISTFILE=${EFFECTIVE_SHELL_ZDOTDIR:-$HOME}/.zsh_history
+fi
+if [[ -n $EFFECTIVE_SHELL_ZDOTDIR ]]; then
+    export ZDOTDIR=$EFFECTIVE_SHELL_ZDOTDIR
+else
+    unset ZDOTDIR
+fi
+unset EFFECTIVE_SHELL_ZDOTDIR
+if [[ -r ${ZDOTDIR:-$HOME}/.zshrc ]]; then
+    source "${ZDOTDIR:-$HOME}/.zshrc"
+fi
+
+__effective_prompt() {
+    local result=$?
+    printf '\033]777;effective;%s;%d\007' "$EFFECTIVE_SHELL_TOKEN" "$result"
+    return 0
+}
+precmd_functions=(__effective_prompt "${precmd_functions[@]}")

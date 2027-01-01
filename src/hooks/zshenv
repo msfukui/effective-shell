@@ -1,0 +1,3 @@
+if [[ -r ${EFFECTIVE_SHELL_ZDOTDIR:-$HOME}/.zshenv ]]; then
+    source "${EFFECTIVE_SHELL_ZDOTDIR:-$HOME}/.zshenv"
+fi

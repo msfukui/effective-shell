@@ -1,0 +1,16 @@
+[package]
+name = "effective-shell"
+version = "0.1.0"
+edition = "2024"
+
+description = "Matrix rain and fireworks for interactive Bash and Zsh terminals"
+repository = "https://github.com/msfukui/effective-shell"
+readme = "README.md"
+keywords = ["terminal", "bash", "zsh", "matrix", "pty"]
+categories = ["command-line-utilities"]
+include = ["src/**", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+
+[dependencies]
+libc = "0.2.192"
+vt100 = "0.18.1"
+tempfile = { version = "3", default-features = false }
