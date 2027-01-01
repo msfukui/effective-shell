@@ -2,6 +2,7 @@
 name = "effective-shell"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 description = "Matrix rain and fireworks for interactive Bash and Zsh terminals"
 repository = "https://github.com/msfukui/effective-shell"
