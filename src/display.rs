@@ -2,19 +2,40 @@ use crate::effects::Frame;
 use std::fmt::Write;
 use vt100::{Color, Screen};
 
-fn free(screen: &Screen, row: u16, col: u16) -> bool {
-    (row, col) != screen.cursor_position()
-        && screen.cell(row, col).is_some_and(|cell| {
-            !cell.is_wide_continuation()
-                && (!cell.has_contents() || cell.contents() == " ")
-                && cell.fgcolor() == Color::Default
-                && cell.bgcolor() == Color::Default
-                && !cell.bold()
-                && !cell.dim()
-                && !cell.italic()
-                && !cell.underline()
-                && !cell.inverse()
-        })
+fn restore(out: &mut String, row: u16, col: u16, cell: &vt100::Cell) {
+    write!(out, "\x1b[{};{}H\x1b[0", row + 1, col + 1).unwrap();
+    for (base, color) in [(30, cell.fgcolor()), (40, cell.bgcolor())] {
+        match color {
+            Color::Default => (),
+            Color::Idx(i @ 0..=7) => write!(out, ";{}", base + i).unwrap(),
+            Color::Idx(i @ 8..=15) => write!(out, ";{}", base + 60 + i - 8).unwrap(),
+            Color::Idx(i) => write!(out, ";{};5;{i}", base + 8).unwrap(),
+            Color::Rgb(r, g, b) => write!(out, ";{};2;{r};{g};{b}", base + 8).unwrap(),
+        }
+    }
+    for (enabled, code) in [
+        (cell.bold(), 1),
+        (cell.dim(), 2),
+        (cell.italic(), 3),
+        (cell.underline(), 4),
+        (cell.inverse(), 7),
+    ] {
+        if enabled {
+            write!(out, ";{code}").unwrap();
+        }
+    }
+    out.push('m');
+    out.push_str(if cell.has_contents() {
+        cell.contents()
+    } else {
+        "\x1b[X"
+    });
+}
+
+fn glyph_start(screen: &Screen, row: u16, col: u16) -> u16 {
+    col.saturating_sub(u16::from(
+        screen.cell(row, col).unwrap().is_wide_continuation(),
+    ))
 }
 
 pub fn paint(screen: &Screen, frame: Frame) -> (String, String) {
@@ -27,17 +48,24 @@ pub fn paint(screen: &Screen, frame: Frame) -> (String, String) {
     {
         return (show, undo);
     }
+    let (cursor_row, cursor_col) = screen.cursor_position();
+    let cursor = glyph_start(screen, cursor_row, cursor_col);
+    let mut restored = std::collections::BTreeSet::new();
     let mut labels = Vec::new();
     for ((row, col), (fg, text)) in frame {
         let width = text.chars().count() as u16;
-        let reach = if width > 1 { rows.get() } else { 1 };
+        let Some(end) = col.checked_add(width).filter(|&end| end <= cols.get()) else {
+            continue;
+        };
+        let reach = if width > 1 { rows.get() } else { 0 };
         let Some(y) = (0..=reach)
             .flat_map(|d| [row.checked_sub(d), row.checked_add(d)])
             .flatten()
             .find(|y| {
                 *y < rows.get()
                     && !labels.contains(y)
-                    && (col..col + width).all(|x| free(screen, *y, x))
+                    && (*y != cursor_row
+                        || (col..end).all(|x| glyph_start(screen, *y, x) != cursor))
             })
         else {
             continue;
@@ -51,13 +79,11 @@ pub fn paint(screen: &Screen, frame: Frame) -> (String, String) {
             ""
         };
         write!(show, "\x1b[{};{}H\x1b[{palette}{fg}m{text}", y + 1, col + 1).unwrap();
-        for x in col..col + width {
-            let erase = if screen.cell(y, x).unwrap().has_contents() {
-                " "
-            } else {
-                "\x1b[X"
-            };
-            write!(undo, "\x1b[{};{}H{erase}", y + 1, x + 1).unwrap();
+        for x in col..end {
+            let start = glyph_start(screen, y, x);
+            if restored.insert((y, start)) {
+                restore(&mut undo, y, start, screen.cell(y, start).unwrap());
+            }
         }
     }
     let wrap = |s: String| {
@@ -118,7 +144,8 @@ mod tests {
             Frame::from([((0, 1), (96, "*".into())), ((0, 4), (91, "!".into()))]),
         );
         parser.process(show.as_bytes());
-        assert_eq!(parser.screen().contents().trim_end(), "ABC日本語$ \n *  !");
+        assert_eq!(parser.screen().cell(0, 1).unwrap().contents(), "*");
+        assert_eq!(parser.screen().cell(0, 4).unwrap().contents(), "!");
         parser.process(undo.as_bytes());
         assert_eq!(
             parser.screen().contents_formatted(),
@@ -126,11 +153,11 @@ mod tests {
         );
     }
     #[test]
-    fn colored_listing_survives_repeated_fireworks() {
+    fn colored_listing_survives_repeated_overlays() {
         let mut parser = vt100::Parser::default();
         parser.process(b"\x1b[31mexec\x1b[39;49m\x1b[0m  \x1b[1;34mdir\x1b[0m  \x1b[30;42m   \x1b[0m\r\n\x1b[38;5;208mindex\x1b[0m  \x1b[38;2;90;128;255mreadme\x1b[0m\r\n\x1b[35m$ ");
         let before = parser.screen().clone();
-        for fg in [91, 92, 93, 94, 95, 96] {
+        for fg in [22, 28, 34, 97, 91, 92, 93, 94, 95, 96] {
             let frame = (0..3)
                 .flat_map(|r| (0..20).map(move |c| ((r, c), (fg, "*".into()))))
                 .collect();
@@ -138,7 +165,9 @@ mod tests {
             parser.process(show.as_bytes());
             for r in 0..3 {
                 for c in 0..20 {
-                    if !free(&before, r, c) {
+                    if (r, c) != before.cursor_position() {
+                        assert_eq!(parser.screen().cell(r, c).unwrap().contents(), "*");
+                    } else {
                         assert_eq!(parser.screen().cell(r, c), before.cell(r, c));
                     }
                 }
