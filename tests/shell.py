@@ -49,9 +49,17 @@ for shell in sys.argv[1:] or ['bash', 'zsh']:
     with subprocess.Popen(command_line + [shell], stdin=slave, stdout=slave,
                           stderr=slave, env=env) as proc:
         try:
-            greeting = read_for(2)
+            assert select.select([master], [], [], 3)[0]
+            greeting = os.read(master, 65536)
+            if shell == 'bash':
+                assert b'\x1b[6n' in greeting, greeting[:200]
+                greeting += send(b'\x1b[7;1R', 1.95)
+                assert b'\x1b[H' not in greeting and b'7;1R' not in greeting
+            else:
+                greeting += read_for(1.95)
+                assert b'\x1b[H' in greeting, greeting[:200]
             assert b'effective;' not in greeting, greeting[:200]
-            assert b'\x1b[7A' not in greeting and b'\x1b[H' in greeting, greeting[:200]
+            assert b'\x1b[7A' not in greeting, greeting[:200]
             typed = send('echo 日本語'.encode(), 0.75)
             check_input(typed, 8)
             success = send(b'\r')
