@@ -4,7 +4,13 @@ Bash と Zsh に Matrix 風の文字の雨と花火を追加する Rust 製の�
 
 ## インストール
 
-Rust stable と Cargo を用意し、WSL2 では Linux 側で実行します。
+Rust stable と Cargo を用意し、[crates.io](https://crates.io/crates/effective-shell) からインストールします。WSL2 では Linux 側で実行してください。
+
+```sh
+cargo install effective-shell
+```
+
+GitHub の開発版を使う場合は次のコマンドを実行します。
 
 ```sh
 cargo install --git https://github.com/msfukui/effective-shell.git --locked effective-shell
